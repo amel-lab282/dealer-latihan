@@ -41,3 +41,12 @@ def format_persen(nilai):
 def normalisasi_kecamatan(nama):
     """Samakan nama kecamatan pada Excel dengan nama di GeoJSON."""
     if pd.isna(nama):
+        return None
+
+    nama = str(nama).strip().upper()
+    nama = nama.replace("KECAMATAN ", "")
+    nama = nama.replace("KEC. ", "")
+    nama = nama.replace("KEC.", "")
+    nama = " ".join(nama.split())
+
+    return f"KEC. {nama}" if nama else None
