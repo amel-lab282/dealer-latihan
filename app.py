@@ -29,7 +29,7 @@ st.divider()
 # 3. MEMBACA DATA EXCEL
 # ==========================================
 
-nama_file = "data_penjualan_dealer.xlsx"
+nama_file = "simulasi_penjualan_maharani_motor_2026.xlsx"
 
 try:
     df = pd.read_excel(
@@ -42,7 +42,7 @@ try:
 except FileNotFoundError:
     st.error(
         "File Excel tidak ditemukan. "
-        "Pastikan file sudah diunggah ke GitHub."
+        "Pastikan file sudah diunggah ke repository GitHub."
     )
     st.stop()
 
@@ -69,15 +69,13 @@ df = df.dropna(
 )
 
 # ==========================================
-# 5. RINGKASAN DATA
+# 5. RINGKASAN DATA PENJUALAN
 # ==========================================
 
 st.subheader("Ringkasan Data Penjualan")
 
 jumlah_transaksi = df["id_transaksi"].nunique()
-
 total_unit = len(df)
-
 total_omzet = df["total_penjualan_rp"].sum()
 
 rata_rata = (
@@ -111,15 +109,10 @@ col4.metric(
 st.divider()
 
 # ==========================================
-# 6. MENAMPILKAN DATA PENJUALAN
+# 6. TABEL DATA PENJUALAN
 # ==========================================
 
 st.subheader("Tabel Data Penjualan")
-
-st.write(
-    "Berikut merupakan data transaksi "
-    "penjualan sepeda motor yang digunakan."
-)
 
 st.dataframe(
     df,
@@ -128,7 +121,7 @@ st.dataframe(
 )
 
 # ==========================================
-# 7. INFORMASI DATA
+# 7. INFORMASI DATASET
 # ==========================================
 
 st.divider()
@@ -138,10 +131,10 @@ st.subheader("Informasi Dataset")
 col1, col2 = st.columns(2)
 
 with col1:
-    st.write("**Jumlah baris data:**", len(df))
+    st.write("Jumlah baris data:", len(df))
 
 with col2:
-    st.write("**Jumlah kolom data:**", len(df.columns))
+    st.write("Jumlah kolom data:", len(df.columns))
 
 st.caption(
     "Catatan: Dashboard ini menggunakan "
