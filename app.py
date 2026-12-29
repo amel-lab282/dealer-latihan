@@ -5,9 +5,10 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 
-# =====================================================
+
+# =========================================================
 # 1. KONFIGURASI
-# =====================================================
+# =========================================================
 st.set_page_config(
     page_title="Dealer Latihan",
     page_icon="🏍️",
@@ -17,27 +18,42 @@ st.set_page_config(
 FILE_EXCEL = "simulasi_penjualan_maharani_motor_2026.xlsx"
 SHEET_NAME = "Transaksi_Selesai"
 
-URL_GEOJSON = (
+URL_GEOJSON_LAMONGAN = (
     "https://raw.githubusercontent.com/aaronsanger/idn-geojson/"
     "refs/heads/main/districts/35_24.geojson"
+)
+
+URL_GEOJSON_GRESIK = (
+    "https://raw.githubusercontent.com/aaronsanger/idn-geojson/"
+    "refs/heads/main/districts/35_25.geojson"
 )
 
 WARNA = ["#2563EB", "#60A5FA", "#93C5FD", "#DBEAFE"]
 
 
-# =====================================================
+# =========================================================
 # 2. FUNGSI BANTU
-# =====================================================
+# =========================================================
 def rupiah(nilai):
     nilai = float(nilai or 0)
+
     if abs(nilai) >= 1_000_000_000:
         return f"Rp{nilai / 1_000_000_000:.2f} M"
+
     if abs(nilai) >= 1_000_000:
         return f"Rp{nilai / 1_000_000:.2f} jt"
+
+    if abs(nilai) >= 1_000:
+        return f"Rp{nilai / 1_000:.1f} rb"
+
     return f"Rp{nilai:,.0f}"
 
 
 def normalisasi_kecamatan(nama):
+    """
+    Menyamakan format nama kecamatan pada Excel
+    dan GeoJSON, tanpa awalan KEC. atau KECAMATAN.
+    """
     if pd.isna(nama):
         return None
 
@@ -45,14 +61,13 @@ def normalisasi_kecamatan(nama):
     nama = nama.replace("KECAMATAN ", "")
     nama = nama.replace("KEC. ", "")
     nama = nama.replace("KEC.", "")
-    nama = " ".join(nama.split())
 
-    return f"KEC. {nama}" if nama else None
+    return " ".join(nama.split())
 
 
-# =====================================================
-# 3. MEMUAT DATA
-# =====================================================
+# =========================================================
+# 3. MEMUAT DATA EXCEL
+# =========================================================
 @st.cache_data
 def load_data():
     df = pd.read_excel(
@@ -60,9 +75,35 @@ def load_data():
         sheet_name=SHEET_NAME
     )
 
-    kolom_tanggal = "tanggal_transaksi"
-    df[kolom_tanggal] = pd.to_datetime(
-        df[kolom_tanggal],
+    kolom_wajib = [
+        "tanggal_transaksi",
+        "id_transaksi",
+        "total_penjualan_rp",
+        "harga_daftar_rp",
+        "diskon_rp",
+        "uang_muka_rp",
+        "sisa_pembiayaan_rp",
+        "estimasi_hpp_simulasi_rp",
+        "estimasi_laba_kotor_simulasi_rp",
+        "tipe_motor",
+        "metode_pembayaran",
+        "wilayah_kecamatan",
+        "id_pelanggan_simulasi"
+    ]
+
+    kolom_hilang = [
+        kolom for kolom in kolom_wajib
+        if kolom not in df.columns
+    ]
+
+    if kolom_hilang:
+        raise ValueError(
+            "Kolom berikut tidak ditemukan dalam Excel: "
+            + ", ".join(kolom_hilang)
+        )
+
+    df["tanggal_transaksi"] = pd.to_datetime(
+        df["tanggal_transaksi"],
         errors="coerce"
     )
 
@@ -85,32 +126,81 @@ def load_data():
     df = df.dropna(
         subset=[
             "tanggal_transaksi",
-            "id_transaksi",
-            "total_penjualan_rp"
+            "id_transaksi"
         ]
-    )
+    ).copy()
 
     return df
 
 
+# =========================================================
+# 4. MEMUAT GEOJSON LAMONGAN DAN GRESIK
+# =========================================================
 @st.cache_data(ttl=3600)
 def load_geojson():
-    response = requests.get(
-        URL_GEOJSON,
-        timeout=30
-    )
-    response.raise_for_status()
+    semua_features = []
 
-    geojson = response.json()
+    daftar_url = [
+        URL_GEOJSON_LAMONGAN,
+        URL_GEOJSON_GRESIK
+    ]
 
-    if geojson.get("type") != "FeatureCollection":
-        raise ValueError("Format GeoJSON tidak sesuai.")
+    for url in daftar_url:
+        response = requests.get(
+            url,
+            timeout=30
+        )
 
-    return geojson
+        response.raise_for_status()
+
+        geojson = response.json()
+
+        if geojson.get("type") != "FeatureCollection":
+            raise ValueError(
+                "Format GeoJSON tidak sesuai."
+            )
+
+        for feature in geojson.get("features", []):
+            properties = feature.get("properties", {})
+
+            nama = properties.get("name")
+
+            if not nama:
+                continue
+
+            nama_normal = normalisasi_kecamatan(nama)
+
+            if not nama_normal:
+                continue
+
+            properties["nama_norm"] = nama_normal
+            feature["properties"] = properties
+
+            semua_features.append(feature)
+
+    if not semua_features:
+        raise ValueError(
+            "Tidak ada batas wilayah yang berhasil dimuat."
+        )
+
+    # Menghindari fitur kecamatan yang terduplikasi
+    fitur_unik = {}
+    for feature in semua_features:
+        nama = feature["properties"]["nama_norm"]
+        fitur_unik[nama] = feature
+
+    return {
+        "type": "FeatureCollection",
+        "features": list(fitur_unik.values())
+    }
 
 
+# =========================================================
+# 5. MEMUAT DATA UTAMA
+# =========================================================
 try:
     df = load_data()
+
 except Exception as e:
     st.error(f"Gagal membaca data Excel: {e}")
     st.info(
@@ -120,22 +210,26 @@ except Exception as e:
     st.stop()
 
 
-# =====================================================
-# 4. JUDUL DASHBOARD
-# =====================================================
+# =========================================================
+# 6. JUDUL DASHBOARD
+# =========================================================
 st.title("🏍️ Dealer Latihan")
-st.subheader("Dashboard Analisis dan Visualisasi Penjualan Sepeda Motor")
+
+st.subheader(
+    "Dashboard Analisis dan Visualisasi Penjualan Sepeda Motor"
+)
+
 st.caption(
-    "Dashboard untuk mengeksplorasi kinerja penjualan, "
-    "produk, metode pembayaran, dan persebaran wilayah."
+    "Eksplorasi data penjualan berdasarkan waktu, "
+    "produk, metode pembayaran, dan wilayah."
 )
 
 st.divider()
 
 
-# =====================================================
-# 5. FILTER DASHBOARD
-# =====================================================
+# =========================================================
+# 7. FILTER DASHBOARD
+# =========================================================
 st.sidebar.title("Filter Dashboard")
 
 tanggal_min = df["tanggal_transaksi"].min().date()
@@ -159,70 +253,136 @@ if tanggal_awal > tanggal_akhir:
     st.stop()
 
 data = df[
-    (df["tanggal_transaksi"].dt.date >= tanggal_awal) &
-    (df["tanggal_transaksi"].dt.date <= tanggal_akhir)
+    (df["tanggal_transaksi"].dt.date >= tanggal_awal)
+    & (df["tanggal_transaksi"].dt.date <= tanggal_akhir)
 ].copy()
 
-filter_kolom = [
-    ("tipe_motor", "Tipe Motor"),
-    ("metode_pembayaran", "Metode Pembayaran"),
-    ("wilayah_kecamatan", "Kecamatan")
+
+# Filter tipe motor
+pilihan_tipe = sorted(
+    data["tipe_motor"].dropna().unique().tolist()
+)
+
+filter_tipe = st.sidebar.multiselect(
+    "Tipe Motor",
+    pilihan_tipe,
+    default=pilihan_tipe
+)
+
+data = data[
+    data["tipe_motor"].isin(filter_tipe)
 ]
 
-for kolom, label in filter_kolom:
-    pilihan = sorted(data[kolom].dropna().unique().tolist())
 
-    pilihan_filter = st.sidebar.multiselect(
-        label,
-        pilihan,
-        default=pilihan
-    )
+# Filter metode pembayaran
+pilihan_bayar = sorted(
+    data["metode_pembayaran"].dropna().unique().tolist()
+)
 
-    data = data[data[kolom].isin(pilihan_filter)]
+filter_bayar = st.sidebar.multiselect(
+    "Metode Pembayaran",
+    pilihan_bayar,
+    default=pilihan_bayar
+)
+
+data = data[
+    data["metode_pembayaran"].isin(filter_bayar)
+]
+
+
+# Filter kecamatan
+pilihan_kecamatan = sorted(
+    data["wilayah_kecamatan"].dropna().unique().tolist()
+)
+
+filter_kecamatan = st.sidebar.multiselect(
+    "Kecamatan",
+    pilihan_kecamatan,
+    default=pilihan_kecamatan
+)
+
+data = data[
+    data["wilayah_kecamatan"].isin(filter_kecamatan)
+].copy()
+
 
 if data.empty:
-    st.warning("Tidak ada data pada filter yang dipilih.")
+    st.warning(
+        "Tidak ada data pada filter yang dipilih."
+    )
     st.stop()
 
 
-# =====================================================
-# 6. RINGKASAN PENJUALAN
-# =====================================================
+# =========================================================
+# 8. RINGKASAN PENJUALAN
+# =========================================================
 st.header("Ringkasan Penjualan")
 
 omzet = data["total_penjualan_rp"].sum()
+
 transaksi = data["id_transaksi"].nunique()
-rata_transaksi = omzet / transaksi if transaksi else 0
 
-laba = data["estimasi_laba_kotor_simulasi_rp"].sum()
-margin = laba / omzet * 100 if omzet else 0
+rata_transaksi = (
+    omzet / transaksi if transaksi > 0 else 0
+)
 
-pelanggan = data["id_pelanggan_simulasi"].nunique()
+laba = data[
+    "estimasi_laba_kotor_simulasi_rp"
+].sum()
+
+margin = (
+    laba / omzet * 100 if omzet > 0 else 0
+)
+
+pelanggan = data[
+    "id_pelanggan_simulasi"
+].nunique()
 
 k1, k2, k3, k4, k5 = st.columns(5)
 
-k1.metric("Total Omzet", rupiah(omzet))
-k2.metric("Jumlah Transaksi", f"{transaksi:,}")
-k3.metric("Rata-rata Transaksi", rupiah(rata_transaksi))
-k4.metric("Estimasi Laba Kotor", rupiah(laba))
-k5.metric("Pelanggan Unik", f"{pelanggan:,}")
+k1.metric(
+    "Total Omzet",
+    rupiah(omzet)
+)
+
+k2.metric(
+    "Jumlah Transaksi",
+    f"{transaksi:,}"
+)
+
+k3.metric(
+    "Rata-rata Transaksi",
+    rupiah(rata_transaksi)
+)
+
+k4.metric(
+    "Estimasi Laba Kotor",
+    rupiah(laba)
+)
+
+k5.metric(
+    "Pelanggan Unik",
+    f"{pelanggan:,}"
+)
 
 st.caption(
     f"Estimasi margin laba kotor: {margin:.1f}%. "
-    "Nilai laba dan margin merupakan estimasi berdasarkan dataset simulasi."
+    "Laba dan margin merupakan estimasi berdasarkan dataset simulasi."
 )
 
 st.divider()
 
 
-# =====================================================
-# 7. TREN PENJUALAN
-# =====================================================
+# =========================================================
+# 9. TREN PENJUALAN
+# =========================================================
 st.header("1. Tren Penjualan")
 
 tren = (
     data.assign(
-        bulan=data["tanggal_transaksi"].dt.to_period("M").dt.to_timestamp()
+        bulan=data["tanggal_transaksi"]
+        .dt.to_period("M")
+        .dt.to_timestamp()
     )
     .groupby("bulan")
     .agg(
@@ -248,9 +408,14 @@ with kiri:
     )
 
     fig.update_traces(
-        line=dict(color="#2563EB", width=3),
-        hovertemplate="Bulan: %{x|%B %Y}<br>"
-                      "Omzet: Rp%{y:,.0f}<extra></extra>"
+        line=dict(
+            color="#2563EB",
+            width=3
+        ),
+        hovertemplate=(
+            "Bulan: %{x|%B %Y}<br>"
+            "Omzet: Rp%{y:,.0f}<extra></extra>"
+        )
     )
 
     fig.update_layout(
@@ -259,7 +424,10 @@ with kiri:
         yaxis_tickformat="~s"
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 with kanan:
     fig = px.bar(
@@ -279,14 +447,17 @@ with kanan:
         textposition="outside"
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 st.divider()
 
 
-# =====================================================
-# 8. ANALISIS PRODUK DAN PARETO
-# =====================================================
+# =========================================================
+# 10. ANALISIS PRODUK
+# =========================================================
 st.header("2. Analisis Produk")
 
 produk = (
@@ -320,7 +491,10 @@ with kiri:
         textposition="outside"
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 with kanan:
     fig = px.bar(
@@ -335,19 +509,24 @@ with kanan:
         }
     )
 
-    fig.update_traces(marker_color="#60A5FA")
+    fig.update_traces(
+        marker_color="#60A5FA"
+    )
 
     fig.update_layout(
         xaxis_tickprefix="Rp",
         xaxis_tickformat="~s"
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 
-# =====================================================
-# 9. ANALISIS PARETO
-# =====================================================
+# =========================================================
+# 11. ANALISIS PARETO
+# =========================================================
 st.subheader("Analisis Pareto Penjualan")
 
 pareto = produk.sort_values(
@@ -362,7 +541,9 @@ if total_omzet_pareto > 0:
         pareto["omzet"] / total_omzet_pareto * 100
     )
 
-    pareto["kumulatif"] = pareto["kontribusi"].cumsum()
+    pareto["kumulatif"] = (
+        pareto["kontribusi"].cumsum()
+    )
 
     fig = go.Figure()
 
@@ -372,8 +553,10 @@ if total_omzet_pareto > 0:
             y=pareto["omzet"],
             name="Omzet",
             marker_color="#60A5FA",
-            hovertemplate="%{x}<br>"
-                          "Omzet: Rp%{y:,.0f}<extra></extra>"
+            hovertemplate=(
+                "%{x}<br>"
+                "Omzet: Rp%{y:,.0f}<extra></extra>"
+            )
         )
     )
 
@@ -383,19 +566,31 @@ if total_omzet_pareto > 0:
             y=pareto["kumulatif"],
             name="Kontribusi Kumulatif",
             mode="lines+markers",
-            line=dict(color="#DC2626", width=3),
+            line=dict(
+                color="#DC2626",
+                width=3
+            ),
             yaxis="y2",
-            hovertemplate="%{x}<br>"
-                          "Kumulatif: %{y:.1f}%<extra></extra>"
+            hovertemplate=(
+                "%{x}<br>"
+                "Kumulatif: %{y:.1f}%<extra></extra>"
+            )
         )
     )
 
-    fig.add_hline(
-        y=80,
-        line_dash="dash",
-        line_color="gray",
-        yref="y2",
-        annotation_text="Batas 80%"
+    fig.add_trace(
+        go.Scatter(
+            x=pareto["tipe_motor"],
+            y=[80] * len(pareto),
+            name="Batas 80%",
+            mode="lines",
+            line=dict(
+                color="gray",
+                dash="dash"
+            ),
+            yaxis="y2",
+            hoverinfo="skip"
+        )
     )
 
     fig.update_layout(
@@ -413,20 +608,35 @@ if total_omzet_pareto > 0:
             range=[0, 110],
             ticksuffix="%"
         ),
-        legend=dict(orientation="h", y=1.12)
+        legend=dict(
+            orientation="h",
+            y=1.12
+        )
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
-    st.dataframe(
-        pareto[
-            ["tipe_motor", "omzet", "kontribusi", "kumulatif"]
-        ].rename(columns={
+    tabel_pareto = pareto[
+        [
+            "tipe_motor",
+            "omzet",
+            "kontribusi",
+            "kumulatif"
+        ]
+    ].rename(
+        columns={
             "tipe_motor": "Tipe Motor",
             "omzet": "Omzet (Rp)",
             "kontribusi": "Kontribusi (%)",
             "kumulatif": "Kumulatif (%)"
-        }).style.format({
+        }
+    )
+
+    st.dataframe(
+        tabel_pareto.style.format({
             "Omzet (Rp)": "Rp{:,.0f}",
             "Kontribusi (%)": "{:.2f}%",
             "Kumulatif (%)": "{:.2f}%"
@@ -438,9 +648,9 @@ if total_omzet_pareto > 0:
 st.divider()
 
 
-# =====================================================
-# 10. ANALISIS PEMBAYARAN
-# =====================================================
+# =========================================================
+# 12. ANALISIS METODE PEMBAYARAN
+# =========================================================
 st.header("3. Analisis Metode Pembayaran")
 
 pembayaran = (
@@ -468,12 +678,17 @@ with kiri:
 
     fig.update_traces(
         textinfo="percent+label",
-        hovertemplate="%{label}<br>"
-                      "Transaksi: %{value}<br>"
-                      "Persentase: %{percent}<extra></extra>"
+        hovertemplate=(
+            "%{label}<br>"
+            "Transaksi: %{value}<br>"
+            "Persentase: %{percent}<extra></extra>"
+        )
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 with kanan:
     fig = px.bar(
@@ -499,7 +714,10 @@ with kanan:
         yaxis_tickformat="~s"
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 p1, p2 = st.columns(2)
 
@@ -516,24 +734,25 @@ p2.metric(
 st.divider()
 
 
-# =====================================================
-# 11. ANALISIS WILAYAH DAN PETA
-# =====================================================
+# =========================================================
+# 13. ANALISIS WILAYAH DAN PETA
+# =========================================================
 st.header("4. Persebaran Penjualan berdasarkan Wilayah")
+
 st.caption(
-    "Peta menampilkan wilayah kecamatan di Kabupaten Lamongan. "
-    "Warna menunjukkan nilai penjualan berdasarkan data yang tersedia."
+    "Peta mencakup kecamatan di Kabupaten Lamongan "
+    "dan Kabupaten Gresik sesuai wilayah pada dataset."
 )
 
 data_wilayah = data.copy()
 
-data_wilayah["nama_peta"] = (
+data_wilayah["nama_norm"] = (
     data_wilayah["wilayah_kecamatan"]
     .apply(normalisasi_kecamatan)
 )
 
 indikator = st.selectbox(
-    "Pilih indikator pada peta:",
+    "Pilih indikator peta",
     [
         "Omzet",
         "Jumlah Transaksi",
@@ -541,67 +760,80 @@ indikator = st.selectbox(
     ]
 )
 
+# Menghitung nilai berdasarkan indikator
 if indikator == "Omzet":
     ringkasan_wilayah = (
-        data_wilayah.groupby("nama_peta")["total_penjualan_rp"]
+        data_wilayah.groupby("nama_norm")
+        ["total_penjualan_rp"]
         .sum()
         .reset_index(name="nilai")
     )
 
 elif indikator == "Jumlah Transaksi":
     ringkasan_wilayah = (
-        data_wilayah.groupby("nama_peta")["id_transaksi"]
+        data_wilayah.groupby("nama_norm")
+        ["id_transaksi"]
         .nunique()
         .reset_index(name="nilai")
     )
 
 else:
     ringkasan_wilayah = (
-        data_wilayah.groupby("nama_peta")["id_pelanggan_simulasi"]
+        data_wilayah.groupby("nama_norm")
+        ["id_pelanggan_simulasi"]
         .nunique()
         .reset_index(name="nilai")
     )
 
 
-# Memuat batas wilayah kecamatan
 try:
     geojson = load_geojson()
 
-    # Nama kecamatan di GeoJSON menggunakan properties.name
-    nama_geojson = [
-        feature["properties"]["name"]
-        for feature in geojson["features"]
-        if "name" in feature.get("properties", {})
-    ]
+    # Mengambil nama kecamatan dari peta
+    daftar_kecamatan = []
 
-    # Semua kecamatan pada peta tetap ditampilkan.
+    for feature in geojson["features"]:
+        nama = feature["properties"]["nama_norm"]
+
+        if nama not in daftar_kecamatan:
+            daftar_kecamatan.append(nama)
+
+    # Menggabungkan peta dengan data transaksi
     peta = pd.DataFrame({
-        "nama_peta": nama_geojson
+        "nama_norm": daftar_kecamatan
     })
 
     peta = peta.merge(
         ringkasan_wilayah,
-        on="nama_peta",
+        on="nama_norm",
         how="left"
     )
 
     peta["nilai"] = peta["nilai"].fillna(0)
 
+    # Membuat peta choropleth
     fig = px.choropleth_map(
         peta,
         geojson=geojson,
-        locations="nama_peta",
-        featureidkey="properties.name",
+        locations="nama_norm",
+        featureidkey="properties.nama_norm",
         color="nilai",
-        color_continuous_scale="Blues",
+        color_continuous_scale=[
+            "#EFF6FF",
+            "#BFDBFE",
+            "#93C5FD",
+            "#60A5FA",
+            "#2563EB",
+            "#1E3A8A"
+        ],
         map_style="carto-positron",
         center={
-            "lat": -7.12,
-            "lon": 112.35
+            "lat": -7.10,
+            "lon": 112.38
         },
         zoom=8,
-        opacity=0.7,
-        hover_name="nama_peta",
+        opacity=0.75,
+        hover_name="nama_norm",
         hover_data={
             "nilai": ":,.0f"
         },
@@ -610,15 +842,23 @@ try:
         }
     )
 
+    # Garis batas kecamatan
+    fig.update_traces(
+        marker_line_width=0.8,
+        marker_line_color="#FFFFFF"
+    )
+
     fig.update_layout(
-        height=620,
-        margin={
-            "r": 0,
-            "t": 10,
-            "l": 0,
-            "b": 0
-        },
-        coloraxis_colorbar_title=indikator
+        height=650,
+        margin=dict(
+            l=0,
+            r=0,
+            t=10,
+            b=0
+        ),
+        coloraxis_colorbar=dict(
+            title=indikator
+        )
     )
 
     st.plotly_chart(
@@ -626,35 +866,45 @@ try:
         use_container_width=True
     )
 
-    st.caption(
-        "Kecamatan tanpa transaksi pada hasil filter ditampilkan "
-        "dengan nilai nol. Arahkan kursor ke wilayah pada peta "
-        "untuk melihat nilainya."
+    # Memeriksa kecocokan nama kecamatan
+    nama_peta = set(daftar_kecamatan)
+
+    nama_data = set(
+        data_wilayah["nama_norm"].dropna()
     )
 
-    # Memeriksa kecamatan yang tidak cocok
-    kecamatan_tidak_cocok = sorted(
-        set(data_wilayah["nama_peta"].dropna())
-        - set(nama_geojson)
+    tidak_cocok = sorted(
+        nama_data - nama_peta
     )
 
-    if kecamatan_tidak_cocok:
+    if tidak_cocok:
         st.warning(
-            "Nama kecamatan belum cocok dengan peta: "
-            + ", ".join(kecamatan_tidak_cocok)
+            "Kecamatan belum ditemukan pada peta: "
+            + ", ".join(tidak_cocok)
+        )
+    else:
+        st.success(
+            "Seluruh kecamatan pada data berhasil dicocokkan dengan peta."
         )
 
+    st.caption(
+        "Kecamatan tanpa transaksi pada filter yang dipilih "
+        "ditampilkan dengan nilai nol."
+    )
+
 except Exception as e:
-    st.error(f"Peta gagal dimuat: {e}")
+    st.error(
+        f"Gagal menampilkan peta: {e}"
+    )
+
     st.info(
-        "Pastikan aplikasi memiliki koneksi internet "
-        "untuk mengambil data batas wilayah."
+        "Pastikan koneksi internet tersedia untuk mengambil GeoJSON."
     )
 
 
-# =====================================================
-# 12. TABEL PERINGKAT KECAMATAN
-# =====================================================
+# =========================================================
+# 14. PERINGKAT PENJUALAN PER KECAMATAN
+# =========================================================
 st.subheader("Peringkat Penjualan per Kecamatan")
 
 peringkat = (
@@ -668,12 +918,14 @@ peringkat = (
     .sort_values("omzet", ascending=False)
 )
 
-peringkat = peringkat.rename(columns={
-    "wilayah_kecamatan": "Kecamatan",
-    "transaksi": "Jumlah Transaksi",
-    "pelanggan": "Jumlah Pelanggan",
-    "omzet": "Omzet (Rp)"
-})
+peringkat = peringkat.rename(
+    columns={
+        "wilayah_kecamatan": "Kecamatan",
+        "transaksi": "Jumlah Transaksi",
+        "pelanggan": "Jumlah Pelanggan",
+        "omzet": "Omzet (Rp)"
+    }
+)
 
 st.dataframe(
     peringkat.style.format({
@@ -685,6 +937,10 @@ st.dataframe(
 
 st.divider()
 
+
+# =========================================================
+# 15. KETERANGAN SUMBER DATA
+# =========================================================
 st.caption(
     "Sumber data: Dataset simulasi penjualan sepeda motor 2026. "
     "Nilai laba kotor merupakan estimasi dari dataset."
